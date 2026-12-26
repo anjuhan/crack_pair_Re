@@ -1,0 +1,8 @@
+# Private transcripts, AI requests and editable cards
+PairRecap-*.json
+Pairnote-*.json
+Pairnote-AI-*.txt
+PairRecap-AI-*.txt
+PairRecap-*.png
+Pairnote-*.png
+*PRIVATE-resume*.json
