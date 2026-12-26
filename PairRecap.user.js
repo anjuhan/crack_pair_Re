@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         크랙 페어 리캡 · Pair Recap
 // @namespace    crack-pair-recap
-// @version      2.0.0
-// @description  내 채팅방을 한국 시간 기준 연도별 또는 전체 기간으로 백업하고 중단한 쪽부터 이어갑니다.
+// @version      2.1.0
+// @description  같은 작품의 모든 방 또는 채팅방 한 개를 연도별로 백업합니다. 방과 페이지 단위로 이어할 수 있습니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
 // @grant        GM.getValue
@@ -34,18 +34,32 @@ b{font:italic bold 23px Georgia,serif}p{font-size:13px;color:#70667c;margin:8px 
 output{display:block;font-size:13px;margin:8px 0;white-space:pre-wrap;color:#664188;overflow-wrap:anywhere}
 select{padding:5px}option{padding:6px}label{font-size:13px}input[type=checkbox]{width:auto;vertical-align:middle}
 .box{background:#f5f1fa;border-radius:12px;padding:10px;margin:8px 0}.row{display:flex;gap:6px}.row button{font-size:13px;padding:8px 2px}
+.pin{position:sticky;top:-18px;z-index:2;background:#fffefa;padding:8px 0 5px;border-bottom:1px solid #ded5ed}
+#export{background:#594291;color:white;font-size:14px;flex:1.2}
+#import{background:#eee7fb;color:#4c3576}
+#snapshot{font-size:12px;margin:2px 0;max-height:65px;overflow:auto}
+#status{max-height:90px;overflow:auto;margin:4px 0;font-size:12px}
+#cancel{margin:0;color:#735487;padding:6px}
 #clear{color:#9c3153}[hidden]{display:none!important}
 </style>
 <button id="open">♡ 페어 리캡</button>
 <section hidden>
-<button id="close" aria-label="닫기">×</button><b>Pair Recap</b>　v2.0.0
-<p>본인 계정의 대화를 한 방씩 저장해요. 이 브라우저의 Tampermonkey에 원문이 남아요.</p>
+<button id="close" aria-label="닫기">×</button><b>Pair Recap</b>　v2.1.0
+<div class="pin">
+<div class="row"><button id="export">이어하기 JSON 저장</button><button id="import">이어하기 JSON 불러오기</button></div>
+<output id="snapshot" role="status">추출 중에도 마지막으로 저장된 쪽까지 받을 수 있어요.</output>
+<output id="status" role="status"></output>
+<button id="cancel" hidden>일시정지</button>
+</div>
+<p>같은 작품의 채팅방을 한 파일로 모아요. 이 브라우저의 Tampermonkey에 원문이 남아요.</p>
 <div class="row"><button id="list">내 채팅방 불러오기</button><button id="check">저장 기록 확인</button></div>
 <label><input id="folders" type="checkbox" checked> 채팅방 목록에 보관함 포함</label>
 <div id="pick" class="box" hidden>
+<label>추출 범위<select id="scope"><option value="work">같은 작품의 모든 방</option><option value="single">채팅방 한 개</option></select></label>
 <input id="q" type="search" placeholder="작품명 또는 방 제목 검색">
 <select id="rooms" size="4" aria-label="채팅방"></select>
 <output id="choice"></output>
+<details id="members" hidden><summary>포함되는 방 확인</summary><output id="preview" style="max-height:130px;overflow:auto"></output></details>
 <label>추출 기간 · 한국 시간<select id="year"></select></label>
 <label><input type="checkbox" id="branch"> 분기 전 기록도 포함 (함께 조회되는 경우)</label>
 <button id="save" disabled>선택한 방 새로 추출</button></div>
@@ -53,11 +67,8 @@ select{padding:5px}option{padding:6px}label{font-size:13px}input[type=checkbox]{
 <label>기기에 저장한 기록<select id="jobs"></select></label>
 <output id="description"></output>
 <button id="resume">이어하기</button>
-<div class="row"><button id="export">이어하기 파일 저장</button><button id="clear">이 기록 삭제</button></div>
+<button id="clear">이 기록 삭제</button>
 </div>
-<output id="status" role="status"></output>
-<button id="cancel" hidden>일시정지</button>
-<button id="import">이어하기 JSON 불러오기</button>
 <input id="file" hidden type="file" accept=".json,application/json">
 <p>완료된 대화 JSON은 페어 기록장에서 열어요. 이어하기 파일은 여기에서만 사용해요. 둘 다 원문이 들어 있으니 공개하지 마세요.</p>
 </section>`;
@@ -71,30 +82,37 @@ const nowYear = kstYear(Date.now());
 for(let y = nowYear; y >= 2000; y--) $('year').add(new Option(y+'년',String(y)));
 $('year').add(new Option('전체 기간','all'));
 $('year').value = String(nowYear);
-let ctl, session, owner='', rooms=[], jobs=[], pendingId='';
+let live=null, verifiedSession='';
+let ctl, session, owner='', rooms=[], groups=[], jobs=[], pendingId='';
 const prefix = () => 'pair.v2.' + owner + '.';
 const key = id => prefix() + id;
 const chunkKey = (id,n) => key(id) + '.' + n;
-const label = job => (job.year==='all'?'전체':job.year+'년')+' · '+job.room.title+(job.branch?' · 분기 포함':'');
-const selected = () => $('rooms').selectedIndex < 0 ? null : rooms[+$('rooms').value];
+const clustered = () => $('scope').value!=='single';
+const label = job => (job.year==='all'?'전체':job.year+'년')+' · '+job.room.title+(job.group?' · '+job.group+'개 방':'')+(job.branch?' · 분기 포함':'');
+const selected = () => $('rooms').selectedIndex < 0 ? null : (clustered()?groups:rooms)[+$('rooms').value];
 const focused = () => jobs.find(j => j.id === $('jobs').value);
-const controls = ['list','check','rooms','q','folders','close','year','branch','save','jobs','resume','clear','export','import'];
+const controls = ['list','check','scope','rooms','q','folders','close','year','branch','save','jobs','resume','clear','export','import'];
 function choose(){
  const item = selected();
- $('choice').textContent = item ? item.label : '목록에서 방을 선택하세요.';
+ $('choice').textContent = item ? item.label : (clustered()?'작품 하나를 고르면 검색어와 관계없이 해당 작품의 모든 방이 포함돼요.':'목록에서 방을 선택하세요.');
+ $('members').hidden=!item?.targets;
+ $('preview').textContent=item?.targets?.map((r,i)=>(i+1)+'. '+r.label).join('\n')||'';
+ $('save').textContent=item?.targets ? '이 작품의 '+item.targets.length+'개 방 새로 추출' : '선택한 방 새로 추출';
  $('save').disabled = !!ctl || !item;
  const j = focused();
- $('description').textContent = j ? label(j)+'\n'+j.pages+'쪽 · '+j.count+'개 · '+(j.done?'추출 완료':'중간 저장')+'\n'+new Date(j.updated).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST' : '';
+ if(!ctl)$('snapshot').textContent=j?'저장 대상 · '+label(j)+' · '+j.pages+'쪽':'추출 중에도 마지막으로 저장된 쪽까지 받을 수 있어요.';
+ $('description').textContent = j ? label(j)+'\n'+(j.group?j.completed+'/'+j.group+'개 방 완료 · ':'')+j.pages+'쪽 · '+j.count+'개 · '+(j.done?'추출 완료':'중간 저장')+'\n'+new Date(j.updated).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST' : '';
  $('resume').textContent = j?.done ? '완료본 다시 받기' : '저장한 다음 쪽부터 이어하기';
 }
 function filter(){
  const q=$('q').value.trim().toLowerCase(), s=$('rooms');
  s.replaceChildren();
- rooms.forEach((r,i)=>{if(r.label.toLowerCase().includes(q))s.add(new Option(r.label,String(i)))});
+ (clustered()?groups:rooms).forEach((r,i)=>{if(r.label.toLowerCase().includes(q)||r.targets?.some(t=>t.label.toLowerCase().includes(q)))s.add(new Option(r.label,String(i)))});
  s.selectedIndex=-1;choose();
 }
 function wipe(){
- owner='';session=undefined;rooms=[];jobs=[];
+ owner='';session=undefined;verifiedSession='';live=null;
+ $('snapshot').textContent='추출 중에도 저장할 수 있어요.';rooms=[];groups=[];jobs=[];
  $('q').value='';$('jobs').replaceChildren();filter();
  $('history').hidden=$('pick').hidden=true;
 }
@@ -125,7 +143,7 @@ async function authenticate(){
  const me=await request('crack-api/profiles');
  if(!valid(me?._id))fail('크랙 로그인 계정을 확인할 수 없어요.');
  if(owner && owner!==me._id){wipe();fail('계정이 달라요. 새 계정에서 목록을 다시 불러와 주세요.')}
- owner=me._id;
+ owner=me._id;verifiedSession=session;
 }
 async function write(k,value){
  const text=JSON.stringify(value);
@@ -148,15 +166,17 @@ async function refresh(id){
  $('jobs').value=jobs.find(j=>j.id===old)?.id||jobs[0]?.id||'';
  $('history').hidden=!jobs.length;choose();
 }
-async function run(action){
+async function run(action,reuseSession=false){
  if(ctl)return;
  ctl=new AbortController();pendingId='';
  for(const id of controls)$(id).disabled=true;
- $('cancel').hidden=false;status('계정을 확인하고 있어요…');
+ $('cancel').hidden=false;$('snapshot').textContent='';status('계정을 확인하고 있어요…');
  try{
   const perform=async lock=>{
    if(!lock)fail('다른 탭에서 작업 중이에요. 한 탭에서만 실행해 주세요.');
-   await authenticate();
+   // A known, unchanged sign-in can export local pages even after a network failure.
+   if(reuseSession&&owner&&verifiedSession&&current()===verifiedSession)session=verifiedSession;
+   else await authenticate();
    await action();
   };
   if(navigator.locks)await navigator.locks.request('pair-recap-local-v2',{ifAvailable:true},perform);
@@ -168,9 +188,11 @@ async function run(action){
   }else wipe();
   status(msg);
  }finally{
-  session=undefined;ctl=null;$('cancel').hidden=true;
+  live=null;session=undefined;ctl=null;$('cancel').hidden=true;
   for(const id of controls)$(id).disabled=false;
+  const notice=$('snapshot').textContent;
   choose();
+  if(notice.startsWith('이어하기 JSON 다운로드 요청'))$('snapshot').textContent=notice.split(' · 추출은 계속돼요.')[0];
  }
 }
 function nextCursor(data,seen){
@@ -191,30 +213,50 @@ async function enumerate(path,field,collect,extra={}){
 $('open').onclick=()=>{panel.hidden=false;$('open').hidden=true};
 $('close').onclick=()=>{if(!ctl){wipe();panel.hidden=true;$('open').hidden=false;status('')}};
 $('cancel').onclick=()=>ctl?.abort();
-$('q').oninput=filter;$('rooms').onchange=$('jobs').onchange=choose;
+$('q').oninput=$('scope').onchange=filter;$('rooms').onchange=$('jobs').onchange=choose;
 $('check').onclick=()=>run(async()=>{
  await refresh();status(jobs.length?'저장 기록을 선택하세요.':'이 계정의 기기 저장 기록이 없어요.');
 });
 $('list').onclick=()=>run(async()=>{
- await refresh();rooms=[];$('pick').hidden=true;$('q').value='';filter();
+ await refresh();rooms=[];groups=[];$('pick').hidden=true;$('q').value='';filter();
  const found=new Map(),folders=new Set();
  const collect=rows=>{
   for(const c of rows)if(valid(c?._id)){
-   const title=[c.story?.name||c.story?.title,c.title].filter(x=>typeof x==='string'&&x.trim()).join(' · ').slice(0,400)||'제목 없는 방';
-   const stamp=String(c.messagedAt||c.updatedAt||c.createdAt||'').slice(0,16).replace('T',' ');
-   found.set(c._id,{id:c._id,title,label:title+' / '+stamp+' #'+c._id.slice(-5)});
+   // A room may occur both at the top level and in a folder with fewer fields.
+   const old=found.get(c._id);
+   const text=x=>typeof x==='string'?x.trim().slice(0,400):'';
+   const story=[c.story?._id,c.story?.id,c.storyId?._id,c.storyId?.id,c.storyId,c.story].find(valid)||old?.story;
+   const work=text(c.story?.name)||text(c.story?.title)||text(c.storyId?.name)||old?.work;
+   const name=text(c.title)||old?.name;
+   const title=([work,name].filter(Boolean).join(' · ')||'제목 없는 방').slice(0,400);
+   const stamp=String(c.messagedAt||c.updatedAt||c.createdAt||old?.stamp||'').slice(0,16).replace('T',' ');
+   found.set(c._id,{id:c._id,title,story,work,name,stamp,label:title+' / '+stamp+' #'+c._id.slice(-5)});
   }
   status('채팅방 '+found.size+'개 확인 중…');
  };
  const path='crack-gen/v3/chats';
- try{
-  await enumerate(path,'chats',collect);
-  if($('folders').checked){
-   await enumerate('crack-gen/chat-folders','folders',rows=>rows.forEach(f=>{if(valid(f?._id))folders.add(f._id)}));
-   for(const folderId of folders)await enumerate(path,'chats',collect,{folderId});
-  }
- }finally{rooms=[...found.values()];filter();$('pick').hidden=!rooms.length}
- status('채팅방 '+rooms.length+'개를 찾았어요.');
+ await enumerate(path,'chats',collect);
+ if($('folders').checked){
+  await enumerate('crack-gen/chat-folders','folders',rows=>rows.forEach(f=>{if(valid(f?._id))folders.add(f._id)}));
+  for(const folderId of folders)await enumerate(path,'chats',collect,{folderId});
+ }
+ // Only offer a combined export after the entire requested list was read.
+ rooms=[...found.values()];
+ const byStory=new Map();let unknown=0;
+ for(const r of rooms){
+  const k=r.story?'work/'+r.story:'room/'+r.id;
+  if(!r.story)unknown++;
+  if(!byStory.has(k))byStory.set(k,[]);
+  byStory.get(k).push(r);
+ }
+ groups=[...byStory.values()].map(targets=>{
+  const first=targets[0],id=first.story||first.id;
+  const title=targets.find(t=>t.work)?.work||first.title;
+  const label=targets.length+'개 방 · '+title+' #'+id.slice(-6)+(first.story?'':' · 작품 ID 미확인');
+  return {id,title,targets,label};
+ }).sort((a,b)=>b.targets.length-a.targets.length);
+ filter();$('pick').hidden=!rooms.length;
+ status('채팅방 '+rooms.length+'개를 찾았어요.'+($('folders').checked?'':' 보관함 별도 조회 제외.')+(unknown?'\n작품 ID가 없는 '+unknown+'개 방은 따로 표시해요.':''));
 });
 function body(m){
  for(const v of [m.content,m.text,m.message,m.body,m.contents,m.answer]){
@@ -229,12 +271,12 @@ function dateOf(m){
  return NaN;
 }
 function emptyStats(){return {otherRoom:0,otherRole:0,empty:0,duplicate:0,deleted:0,otherYear:0,undated:0}}
-function pack(rows,job,seen){
+function pack(rows,job,seen,roomId){
  const messages=[],skipped=emptyStats();
  for(const m of rows){
   if(!m||m.isDeleted===true||m.deletedAt){skipped.deleted++;continue}
   const room=typeof m.chatId==='string'?m.chatId:m.chatId?._id;
-  if(!job.branch&&room&&room!==job.room.id){skipped.otherRoom++;continue}
+  if(!job.branch&&room&&room!==roomId){skipped.otherRoom++;continue}
   let role=String(m.role||'').toLowerCase();
   if(['assistant','ai','bot','character','model'].includes(role))role='assistant';
   else if(role!=='user'){skipped.otherRole++;continue}
@@ -253,7 +295,7 @@ function pack(rows,job,seen){
 }
 function download(data,filename){
  const a=document.createElement('a');
- a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+ a.href=URL.createObjectURL(data instanceof Blob?data:new Blob([JSON.stringify(data)],{type:'application/json'}));
  a.download=filename+'.json';a.click();
  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
 }
@@ -265,7 +307,8 @@ function newJob(room,year,branch){
 async function appendPage(job,part){
  const n=job.pages+1;
  await write(chunkKey(job.id,n),part);
- const updated={...job,pages:n,count:job.count+part.messages.length,done:!part.next,updated:Date.now()};
+ const completed=(job.completed||0)+(part.next?0:1);
+ const updated={...job,pages:n,count:job.count+part.messages.length,completed,done:completed===(job.group||1),updated:Date.now()};
  await write(key(job.id),updated);
  Object.assign(job,updated);
 }
@@ -278,49 +321,91 @@ async function activeJob(){
  const item=focused();if(!item||!valid(item.id))fail('저장 기록을 다시 선택해 주세요.');
  return read(key(item.id));
 }
-function finish(job,parts){
+// Keep the ordered roster fixed across restarts, even if the live room list changes.
+async function start(job,targets){
+ pendingId=job.id;
+ if(targets){
+  job.group=targets.length;job.completed=0;
+  await write(chunkKey(job.id,'rooms'),targets.map(({id,title})=>({id,title})));
+ }
+ await write(key(job.id),job);
+}
+async function roster(job){
+ if(!job.group)return [job.room];
+ const list=await read(chunkKey(job.id,'rooms'));
+ if(list.length!==job.group||list.some(t=>!valid(t.id)))fail('저장한 방 목록을 확인해 주세요.');
+ return list;
+}
+function finish(job,parts,targets){
  verify();
- const messages=[],skipped=emptyStats();
+ const skipped=emptyStats(),rooms=[],chunks=[];
+ let count=0,users=0,undated=false,entries=[];
+ // Never interleave different storylines. Serialize one room at a time.
  for(const part of parts){
   for(const k of Object.keys(skipped))skipped[k]+=part.skipped[k];
-  for(const {role,at,text} of part.messages)messages.push({role,at,text});
+  for(const {role,at,text} of part.messages){
+   if(role==='user')users++;
+   if(!at)undated=true;
+   entries.push(job.group?{roomNo:rooms.length+1,role,at,text}:{role,at,text});
+  }
+  if(part.next)continue;
+  const dated=entries.filter(m=>m.at);
+  if(!dated.length||dated[0].at>=dated.at(-1).at)entries.reverse();
+  if(dated.length===entries.length)entries.sort((a,b)=>a.at.localeCompare(b.at));
+  rooms.push({roomNo:rooms.length+1,title:targets[rooms.length].title,count:entries.length});
+  if(entries.length){
+   if(count)chunks.push(',');
+   for(let i=0;i<entries.length;i+=500){
+    if(i)chunks.push(',');
+    chunks.push(new Blob([entries.slice(i,i+500).map(m=>JSON.stringify(m)).join(',')]));
+   }
+   count+=entries.length;
+  }
+  entries=[];
  }
- const info='\n다른 연도 '+skipped.otherYear+' · 시각 불명 제외 '+skipped.undated+' · 그 외 제외 '+(Object.values(skipped).reduce((a,b)=>a+b,0)-skipped.otherYear-skipped.undated);
- if(!messages.length){status('이 조건에 맞는 대화가 없어요. 전체 기간으로 다시 확인해 보세요.'+info);return}
- const dated=messages.filter(m=>m.at);
- if(!dated.length||dated[0].at>=dated.at(-1).at)messages.reverse();
- if(dated.length===messages.length)messages.sort((a,b)=>a.at.localeCompare(b.at));
- const users=messages.filter(m=>m.role==='user').length;
- const data={format:'pairnote.log.v1',room:job.room.title,year:job.year,timeZone:'Asia/Seoul',savedAt:new Date(job.updated).toISOString(),includeBranch:job.branch,skipped,messages};
- download(data,'PairRecap-'+job.year+'-private-'+Date.now());
- status('완료 · 내 입력 '+users+' / AI '+(messages.length-users)+info+(dated.length<messages.length?'\n일부 시간 미상, 순서를 확인해 주세요.':'')+(!users||users===messages.length?'\n한쪽 대화만 확인돼요. 본문 형식을 확인하세요.':'')+'\n파일을 확인한 뒤 기기 저장 기록을 삭제할 수 있어요.');
+ if(rooms.length!==targets.length||entries.length||count!==job.count)fail('완료 기록에서 일부 대화를 확인할 수 없어요.');
+ const info='\n다른 연도 '+skipped.otherYear+' · 시각 불명 제외 '+skipped.undated+' · 중복 제외 '+skipped.duplicate+' · 그 외 제외 '+(skipped.deleted+skipped.empty+skipped.otherRole+skipped.otherRoom);
+ if(!count){status('이 조건에 맞는 대화가 없어요. 전체 기간으로 다시 확인해 보세요.'+info);return}
+ const data={format:'pairnote.log.v1',room:job.room.title,year:job.year,timeZone:'Asia/Seoul',savedAt:new Date(job.updated).toISOString(),includeBranch:job.branch,skipped};
+ if(job.group)data.rooms=rooms;
+ const blob=new Blob([JSON.stringify(data).slice(0,-1),',"messages":[',...chunks,']}'],{type:'application/json'});
+ download(blob,'PairRecap-'+job.year+(job.group?'-'+job.group+'rooms':'')+'-private-'+Date.now());
+ status('완료 · '+(job.group?rooms.length+'개 방 중 대화 포함 '+rooms.filter(r=>r.count).length+'개\n':'')+'내 입력 '+users+' / AI '+(count-users)+info+(undated?'\n일부 시간 미상, 순서를 확인해 주세요.':'')+(!users||users===count?'\n한쪽 대화만 확인돼요. 본문 형식을 확인하세요.':'')+'\n파일을 확인한 뒤 기기 저장 기록을 삭제할 수 있어요.');
 }
 async function scan(job){
  pendingId=job.id;
- const parts=await loadParts(job),ids=new Set(),cursors=new Set();
+ const targets=await roster(job),parts=await loadParts(job),ids=new Set(),cursors=new Set();
+ let roomIndex=0;
  for(const p of parts){
+  if((p.index??0)!==roomIndex)fail('저장된 방 순서가 맞지 않아요.');
   for(const m of p.messages)if(m.id)ids.add(m.id);
   if(p.next)cursors.add(p.next);
+  else{roomIndex++;cursors.clear()}
  }
+ if(roomIndex!==(job.completed??(job.done?1:0))||job.done!==(roomIndex===targets.length))fail('저장한 방 위치를 다시 확인해 주세요.');
  let cursor=parts.at(-1)?.next||'';
- if(job.pages&&!job.done&&!cursor)fail('중간 기록의 다음 위치가 없어요.');
+ // Publish only the in-memory view of committed pages. No extra API call on a manual save.
+ live={job,parts,targets:job.group?targets:undefined};
+ $('export').disabled=false;
  while(!job.done){
-  if(job.pages>=3000)fail('조회 상한에 도달했어요. 이어하기 파일을 보관해 주세요.');
-  status(label(job)+'\n'+job.pages+'쪽 저장 · '+job.count+'개 · 다음 쪽 조회 중…');
-  const data=await request('crack-gen/v3/chats/'+job.room.id+'/messages',{limit:100,...(cursor?{cursor}:{})});
+  if(cursors.size>=3000)fail('한 방의 조회 상한에 도달했어요. 이어하기 파일을 보관해 주세요.');
+  const currentRoom=targets[roomIndex];
+  status(label(job)+'\n'+(roomIndex+1)+' / '+targets.length+'번째 방 · '+currentRoom.title+'\n'+job.pages+'쪽 저장 · '+job.count+'개 · 다음 쪽 조회 중…');
+  const data=await request('crack-gen/v3/chats/'+currentRoom.id+'/messages',{limit:100,...(cursor?{cursor}:{})});
   if(!Array.isArray(data?.messages))fail('대화 응답 형식이 달라서 멈췄어요.');
   const next=nextCursor(data,cursors);
-  const part={...pack(data.messages,job,ids),next};
+  const part={...pack(data.messages,job,ids,currentRoom.id),index:roomIndex,next};
   await appendPage(job,part);
   parts.push(part);cursor=next;
+  if(!next){roomIndex++;cursors.clear()}
   verify();
  }
- await refresh(job.id);finish(job,parts);
+ await refresh(job.id);finish(job,parts,targets);
 }
 $('save').onclick=()=>run(async()=>{
  const room=selected();if(!room)return;
  const job=newJob(room,$('year').value,$('branch').checked);
- await write(key(job.id),job);
+ await start(job,room.targets);
  await scan(job);
 });
 $('resume').onclick=()=>run(async()=>scan(await activeJob()));
@@ -330,23 +415,56 @@ $('clear').onclick=()=>run(async()=>{
  for(const k of await GM.listValues())if(k.startsWith(key(job.id)+'.'))await GM.deleteValue(k);
  await GM.deleteValue(key(job.id));await refresh();status('선택한 기기 저장 기록을 지웠어요.');
 });
-$('export').onclick=()=>run(async()=>{
- const job=await activeJob(),parts=await loadParts(job);verify();
- download({format:'pairrecap.resume.v2',owner,job,parts},'PairRecap-'+job.year+'-PRIVATE-resume-'+Date.now());
- status('이어하기 파일을 저장했어요. 원문과 식별자가 담겨 있으니 개인 보관해 주세요.');
-});
+function snapshot(job,parts,targets){
+ if(session!==current()||!owner)fail('로그인이 바뀌었어요. 저장 기록을 다시 확인해 주세요.');
+ if(parts.length!==job.pages)fail('기기 저장을 마치는 중이에요. 잠시 후 다시 눌러 주세요.');
+ const meta={format:job.group?'pairrecap.resume.v3':'pairrecap.resume.v2',owner,job,targets};
+ const chunks=[JSON.stringify(meta).slice(0,-1),',"parts":['];
+ for(let i=0;i<parts.length;i++){
+  if(i)chunks.push(',');
+  chunks.push(new Blob([JSON.stringify(parts[i])]));
+ }
+ chunks.push(']}');
+ download(new Blob(chunks,{type:'application/json'}),'PairRecap-'+job.year+'-PRIVATE-resume-'+Date.now());
+ $('snapshot').textContent='이어하기 JSON 다운로드 요청 · '+job.pages+'쪽, 대화 '+job.count+'개'+(live?' · 추출은 계속돼요.':'');
+}
+$('export').onclick=()=>{
+ if(live){
+  try{snapshot(live.job,live.parts,live.targets)}catch(e){$('snapshot').textContent=e.message}
+  return;
+ }
+ return run(async()=>{
+  if(!focused()){
+   await refresh();
+   if(!jobs.length){status('아직 저장할 대화가 없어요. 내 채팅방 불러오기부터 시작해 주세요.');return}
+   if(jobs.length>1){status('기기에 저장한 기록에서 원하는 항목을 고른 다음 이어하기 JSON 저장을 눌러 주세요.');return}
+  }
+  const job=await activeJob(),parts=await loadParts(job);
+  const targets=job.group?await roster(job):undefined;
+  verify();snapshot(job,parts,targets);
+  status(label(job)+' · 개인 보관용이에요.');
+ },true);
+};
 function parseBackup(value){
- const {format,owner:account,job,parts}=value||{};
- if(format!=='pairrecap.resume.v2'||account!==owner)fail('같은 크랙 계정의 이어하기 JSON이 필요해요.');
+ const {format,owner:account,job,parts,targets}=value||{};
+ const multi=format==='pairrecap.resume.v3';
+ if((!multi&&format!=='pairrecap.resume.v2')||account!==owner)fail('같은 크랙 계정의 이어하기 JSON이 필요해요.');
  const bad=()=>fail('이어하기 파일 형식이 올바르지 않아요.');
+ if(multi){
+  if(!Array.isArray(targets)||!targets.length||targets.length!==job?.group||
+     targets.some(r=>!valid(r?.id)||typeof r.title!=='string'||r.title.length>400)||
+     new Set(targets.map(r=>r.id)).size!==targets.length)bad();
+ }else if(targets!==undefined||job?.group)bad();
+ const total=multi?targets.length:1;
  if(!valid(job?.room?.id)||typeof job.room.title!=='string'||job.room.title.length>400||
    !(job.year==='all'||/^20\d\d$/.test(job.year))||typeof job.branch!=='boolean'||
-   !Array.isArray(parts)||parts.length>3000||job.pages!==parts.length)bad();
- const cursors=new Set(),ids=new Set();let count=0;
- for(const [i,p] of parts.entries()){
+   !Array.isArray(parts)||parts.length>3000*total||job.pages!==parts.length)bad();
+ const cursors=new Set(),ids=new Set();let count=0,completed=0;
+ for(const p of parts){
   if(!p||!Array.isArray(p.messages)||typeof p.next!=='string'||p.next.length>8192||
-     (i<parts.length-1&&!p.next)||cursors.has(p.next))bad();
-  cursors.add(p.next);
+     completed>=total||(multi?p.index:(p.index??0))!==completed||cursors.has(p.next)||cursors.size>=3000)bad();
+  if(p.next)cursors.add(p.next);
+  else{completed++;cursors.clear()}
   for(const k of Object.keys(emptyStats()))if(!Number.isSafeInteger(p.skipped?.[k])||p.skipped[k]<0)bad();
   for(const m of p.messages){
    if(!m||!['assistant','user'].includes(m.role)||typeof m.id!=='string'||(m.id&&ids.has(m.id))||
@@ -356,16 +474,16 @@ function parseBackup(value){
    if(m.id)ids.add(m.id);count++;
   }
  }
- if(count!==job.count||job.done!==(parts.length>0&&!parts.at(-1).next))bad();
- return {copy:newJob(job.room,String(job.year),job.branch),parts};
+ if(count!==job.count||job.done!==(completed===total)||(multi&&job.completed!==completed))bad();
+ return {copy:newJob(job.room,String(job.year),job.branch),parts,targets};
 }
 $('import').onclick=()=>$('file').click();
 $('file').onchange=e=>{
  const file=e.target.files[0];e.target.value='';if(!file)return;
  return run(async()=>{
-  const {copy,parts}=parseBackup(JSON.parse(await file.text()));
-  if(!confirm(label(copy)+' 기록을 추가할까요? 직접 저장한 파일만 사용해 주세요.')){status('불러오기를 취소했어요.');return}
-  pendingId=copy.id;await write(key(copy.id),copy);
+  const {copy,parts,targets}=parseBackup(JSON.parse(await file.text()));
+  if(!confirm(label(copy)+(targets?' · '+targets.length+'개 방':'')+' 기록을 추가할까요? 직접 저장한 파일만 사용해 주세요.')){status('불러오기를 취소했어요.');return}
+  await start(copy,targets);
   for(const part of parts){verify();await appendPage(copy,part)}
   await refresh(copy.id);status('기록을 추가했어요. 이어하기 또는 완료본 다시 받기를 눌러 주세요.');
  });
